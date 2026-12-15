@@ -1,33 +1,74 @@
-#include <iostream>
-#include "collectors/SystemInfo.h"
+#include <charconv>
 #include <chrono>
+#include <cstring>
+#include <iostream>
 #include <thread>
+#include "analysis/UsageStats.h"
 #include "collectors/CpuMonitor.h"
-int main()
+#include "collectors/MemoryMonitor.h"
+#include "collectors/SystemInfo.h"
+
+static bool parseNumber(const char* text, int maximum, int& result)
 {
+    const char* end = text + std::strlen(text);
+    const auto parsed = std::from_chars(text, end, result);
+    return parsed.ec == std::errc() && parsed.ptr == end
+        && result >= 1 && result <= maximum;
+}
+
+static void printSummary(const char* name, const UsageStats& stats)
+{
+    if (stats.count() == 0) return;
+    std::cout << name << " average: " << stats.average() << " %, maximum: "
+              << stats.maximum() << " %, sustained high episodes: "
+              << stats.highEpisodes() << '\n';
+}
+
+int main(int argc, char* argv[])
+{
+    int interval = 1;
+    int total = 20;
+
+    if ((argc > 1 && !parseNumber(argv[1], 60, interval)) ||
+        (argc > 2 && !parseNumber(argv[2], 3600, total)) || argc > 3)
+    {
+        std::cerr << "Usage: analyzer [interval 1-60] [samples 1-3600]\n";
+        return 1;
+    }
+
     const SystemInfo info = collectSystemInfo();
+    std::cout << info.cpuName << " | " << info.logicalProcessors
+              << " logical processors\n";
 
-    std::cout << "Architecture:       " << info.architecture << '\n';
-    std::cout << "Logical processors: " << info.logicalProcessors << '\n';
+    CpuMonitor cpu;
+    UsageStats cpuStats(85.0);
+    UsageStats memoryStats(90.0);
+    cpu.sample();
 
-    if (info.ramAvailable)
+    for (int i = 0; i < total; ++i)
     {
-        const double gib = info.totalRamBytes / (1024.0 * 1024.0 * 1024.0);
-        std::cout << "Usable RAM:         " << gib << " GiB\n";
-    }
-        std::cout << "CPU:                " << info.cpuName << '\n';
-    std::cout << "Windows version:    " << info.windowsVersion << '\n';
-        CpuMonitor cpu;
-    cpu.sample();   // first reading is the starting point
+        std::this_thread::sleep_for(std::chrono::seconds(interval));
 
-    for (int i = 0; i < 20; ++i)
-    {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        const auto usage = cpu.sample();
-        if (usage)
-            std::cout << "CPU: " << *usage << " %\n";
+        if (const auto usage = cpu.sample())
+        {
+            cpuStats.add(*usage);
+            std::cout << "CPU: " << *usage << " %";
+        }
         else
-            std::cout << "CPU: unavailable\n";
+            std::cout << "CPU: unavailable";
+
+        if (const auto memory = sampleMemory())
+        {
+            memoryStats.add(memory->usedPercent);
+            std::cout << " | Memory: " << memory->usedPercent << " % used, "
+                      << memory->availableBytes / (1024 * 1024)
+                      << " MiB available\n";
+        }
+        else
+            std::cout << " | Memory: unavailable\n";
     }
+
+    printSummary("CPU", cpuStats);
+    printSummary("Memory", memoryStats);
     return 0;
 }
